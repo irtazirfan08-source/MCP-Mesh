@@ -244,6 +244,44 @@ class MeshResilienceManager:
         )
         self._telemetry.setdefault(tool_name, ToolTelemetry())
 
+    def remove_tool_policy(self, tool_name: str) -> bool:
+        """Remove resilience state and telemetry tracking for an unregistered tool."""
+        existed = (
+            tool_name in self._breakers
+            or tool_name in self._limiters
+            or tool_name in self._telemetry
+        )
+        self._breakers.pop(tool_name, None)
+        self._limiters.pop(tool_name, None)
+        self._telemetry.pop(tool_name, None)
+        return existed
+
+    def reset_tool(self, tool_name: str) -> bool:
+        """Reset circuit breaker, refill rate-limit bucket, and clear telemetry for a tool."""
+        if tool_name not in self._breakers:
+            return False
+
+        breaker = self._breakers[tool_name]
+        breaker.state = CircuitState.CLOSED
+        breaker.failure_count = 0
+        breaker.success_count = 0
+        breaker.last_failure_time = None
+        breaker.half_open_calls = 0
+
+        limiter = self._limiters[tool_name]
+        limiter.tokens = limiter.capacity
+        limiter.last_refill_time = time.monotonic()
+
+        self._telemetry[tool_name] = ToolTelemetry()
+        return True
+
+    def reset_all(self) -> int:
+        """Reset circuit breakers, rate limiters, and telemetry for all tracked tools."""
+        names = list(self._breakers.keys())
+        for name in names:
+            self.reset_tool(name)
+        return len(names)
+
     def _ensure_tool(self, tool_name: str) -> None:
         if tool_name not in self._breakers:
             self.register_tool_policy(tool_name)

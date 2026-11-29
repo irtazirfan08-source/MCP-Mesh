@@ -33,7 +33,7 @@ def test_jsonrpc_initialize_and_tools_list():
     init_body = init_resp.json()
     assert init_body["jsonrpc"] == "2.0"
     assert init_body["id"] == 1
-    assert init_body["result"]["serverInfo"]["version"] == "1.3.0"
+    assert init_body["result"]["serverInfo"]["version"] == "1.4.0"
     assert "tools" in init_body["result"]["capabilities"]
 
     list_resp = client.post(

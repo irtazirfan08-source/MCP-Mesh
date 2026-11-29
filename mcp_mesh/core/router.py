@@ -1,7 +1,7 @@
 """
 MCP-Mesh Tool Registry and Dynamic RPC Router.
-Aggregates JSON-RPC 2.0 tool schemas, enforces circuit breakers, rate limits,
-and execution timeouts, and dispatches single or batch calls with telemetry.
+Aggregates JSON-RPC 2.0 tool schemas, enforces input schema validation, circuit breakers,
+rate limits, and execution timeouts, and dispatches single or batch calls with telemetry.
 """
 
 from typing import Any, Callable, Dict, List, Optional
@@ -14,6 +14,7 @@ from mcp_mesh.core.resilience import (
     MeshResilienceManager,
     RateLimitExceededError,
 )
+from mcp_mesh.core.validator import ToolValidator
 
 
 class MCPToolRouter:
@@ -64,6 +65,27 @@ class MCPToolRouter:
             refill_rate_per_sec=refill_rate_per_sec,
         )
 
+    def unregister_tool(self, name: str) -> bool:
+        """Removes a registered tool, its handler, timeout, and resilience policy."""
+        if name not in self.execution_handlers:
+            return False
+        self.tools.pop(name, None)
+        self.execution_handlers.pop(name, None)
+        self.tool_timeouts.pop(name, None)
+        self.resilience.remove_tool_policy(name)
+        return True
+
+    def reset_tool_state(self, name: Optional[str] = None) -> Dict[str, Any]:
+        """Resets circuit breaker, token bucket, and telemetry for one tool or all tools."""
+        if name is not None:
+            if name not in self.tools:
+                raise KeyError(f"Tool '{name}' not found on MCP-Mesh.")
+            self.resilience.reset_tool(name)
+            return {"reset_count": 1, "tools": [name]}
+
+        count = self.resilience.reset_all()
+        return {"reset_count": count, "tools": list(self.tools.keys())}
+
     def list_tools(self) -> List[Dict[str, Any]]:
         """Returns aggregated tool catalog for AI Agent context injection."""
         return list(self.tools.values())
@@ -73,12 +95,27 @@ class MCPToolRouter:
         return self.resilience.get_mesh_diagnostics()
 
     async def execute_tool(self, name: str, arguments: dict) -> Dict[str, Any]:
-        """Dispatches JSON-RPC tool invocation with resilience guards, timeouts, and telemetry."""
+        """Dispatches JSON-RPC tool invocation with schema validation, guards, and telemetry."""
         if name not in self.execution_handlers:
             return {
                 "isError": True,
                 "error_type": "not_found",
                 "content": [{"type": "text", "text": f"Tool '{name}' not found on MCP-Mesh."}],
+                "latency_ms": 0.0,
+            }
+
+        schema = self.tools[name].get("inputSchema") or {}
+        is_valid, validation_error = ToolValidator.validate_payload(schema, arguments)
+        if not is_valid:
+            return {
+                "isError": True,
+                "error_type": "validation_error",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Invalid arguments for tool '{name}': {validation_error}",
+                    }
+                ],
                 "latency_ms": 0.0,
             }
 

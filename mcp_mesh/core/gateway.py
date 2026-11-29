@@ -1,7 +1,7 @@
 """
 MCP-Mesh FastAPI Gateway
 Exposes standardized REST and native JSON-RPC 2.0 endpoints for agent tool discovery,
-single & batch RPC execution, resilience status codes (429/503/504), and live diagnostics.
+schema-validated single & batch RPC execution, runtime lifecycle management, and telemetry.
 """
 
 import asyncio
@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from mcp_mesh.core.router import MCPToolRouter
 
-app = FastAPI(title="MCP-Mesh Gateway", version="1.3.0")
+app = FastAPI(title="MCP-Mesh Gateway", version="1.4.0")
 router = MCPToolRouter()
 
 
@@ -23,6 +23,10 @@ class CallToolRequest(BaseModel):
 
 class BatchCallRequest(BaseModel):
     calls: List[CallToolRequest]
+
+
+class ResetRequest(BaseModel):
+    name: Optional[str] = None
 
 
 def _jsonrpc_result(req_id: Union[str, int, None], result: Any) -> Dict[str, Any]:
@@ -87,7 +91,7 @@ async def _dispatch_jsonrpc_item(item: Any) -> Optional[Dict[str, Any]]:
         if is_notification:
             return None
 
-        if tool_response.get("error_type") == "not_found":
+        if tool_response.get("error_type") in ("not_found", "validation_error"):
             return _jsonrpc_error(req_id, -32602, tool_response["content"][0]["text"])
 
         return _jsonrpc_result(req_id, tool_response)
@@ -114,12 +118,14 @@ def get_diagnostics():
 
 @app.post("/v1/mcp/tools/call")
 async def call_tool(req: CallToolRequest):
-    """Executes a single tool call requested by an LLM agent with resilience enforcement."""
+    """Executes a single tool call requested by an LLM agent with validation and resilience."""
     response = await router.execute_tool(name=req.name, arguments=req.arguments or {})
     if response["isError"]:
         detail = response["content"][0]["text"]
         error_type = response.get("error_type")
 
+        if error_type == "validation_error":
+            raise HTTPException(status_code=422, detail=detail)
         if error_type == "rate_limited":
             raise HTTPException(
                 status_code=429,
@@ -153,6 +159,25 @@ async def call_tools_batch(req: BatchCallRequest):
         "errors": error_count,
         "results": results,
     }
+
+
+@app.post("/v1/mcp/tools/reset")
+def reset_tools(req: Optional[ResetRequest] = None):
+    """Resets circuit breakers, token buckets, and telemetry counters without restart."""
+    target = req.name if req is not None else None
+    try:
+        summary = router.reset_tool_state(name=target)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"status": "reset", **summary}
+
+
+@app.delete("/v1/mcp/tools/{name}")
+def unregister_tool(name: str):
+    """Dynamically unregisters a tool and clears its resilience policy at runtime."""
+    if not router.unregister_tool(name):
+        raise HTTPException(status_code=404, detail=f"Tool '{name}' not found.")
+    return {"status": "unregistered", "tool": name}
 
 
 @app.post("/v1/mcp/rpc")
