@@ -1,19 +1,46 @@
 """
 MCP-Mesh FastAPI Gateway
-Exposes standardized REST and native JSON-RPC 2.0 endpoints for agent tool discovery,
-schema-validated single & batch RPC execution, runtime lifecycle management, and telemetry.
+Exposes standardized REST, JSON-RPC 2.0, and SSE telemetry endpoints for agent tool discovery,
+schema-validated single & batch RPC execution, optional API-key auth, and runtime lifecycle controls.
 """
 
 import asyncio
+from datetime import datetime, timezone
+import hmac
+import json
+import os
 from typing import Any, Dict, List, Optional, Union
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from mcp_mesh.core.router import MCPToolRouter
 
-app = FastAPI(title="MCP-Mesh Gateway", version="1.4.0")
+app = FastAPI(title="MCP-Mesh Gateway", version="1.5.0")
 router = MCPToolRouter()
+
+
+def verify_api_key(request: Request) -> None:
+    """Enforces X-API-Key or Bearer auth on /v1/mcp/* routes when MCP_MESH_API_KEY is set."""
+    expected_key = os.getenv("MCP_MESH_API_KEY", "").strip()
+    if not expected_key:
+        return
+
+    provided_key = request.headers.get("x-api-key", "").strip()
+    if not provided_key:
+        auth_header = request.headers.get("authorization", "").strip()
+        if auth_header.lower().startswith("bearer "):
+            provided_key = auth_header[7:].strip()
+
+    if not provided_key or not hmac.compare_digest(provided_key, expected_key):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+mcp_router = APIRouter(prefix="/v1/mcp", dependencies=[Depends(verify_api_key)])
 
 
 class CallToolRequest(BaseModel):
@@ -101,22 +128,61 @@ async def _dispatch_jsonrpc_item(item: Any) -> Optional[Dict[str, Any]]:
 
 @app.get("/health")
 def health():
-    return {"status": "active", "registered_tools_count": len(router.tools)}
+    return {
+        "status": "active",
+        "version": app.version,
+        "auth_enabled": bool(os.getenv("MCP_MESH_API_KEY", "").strip()),
+        "registered_tools_count": len(router.tools),
+    }
 
 
-@app.get("/v1/mcp/tools")
+@mcp_router.get("/tools")
 def get_tools():
     """Returns all registered tool schemas formatted for LLM function calling."""
     return {"tools": router.list_tools()}
 
 
-@app.get("/v1/mcp/diagnostics")
+@mcp_router.get("/diagnostics")
 def get_diagnostics():
     """Returns circuit breaker states, token availability, and p50/p95 latency metrics."""
     return router.get_diagnostics()
 
 
-@app.post("/v1/mcp/tools/call")
+@mcp_router.get("/stream")
+async def stream_telemetry(
+    request: Request,
+    interval_sec: float = Query(default=1.0, ge=0.05, le=60.0),
+    max_events: Optional[int] = Query(default=None, ge=1, le=1000),
+):
+    """Streams real-time circuit breaker and latency telemetry over Server-Sent Events (SSE)."""
+    async def event_generator():
+        event_id = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            event_id += 1
+            payload = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "version": app.version,
+                **router.get_diagnostics(),
+            }
+            yield f"id: {event_id}\nevent: telemetry\ndata: {json.dumps(payload)}\n\n"
+            if max_events is not None and event_id >= max_events:
+                break
+            await asyncio.sleep(interval_sec)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@mcp_router.post("/tools/call")
 async def call_tool(req: CallToolRequest):
     """Executes a single tool call requested by an LLM agent with validation and resilience."""
     response = await router.execute_tool(name=req.name, arguments=req.arguments or {})
@@ -145,7 +211,7 @@ async def call_tool(req: CallToolRequest):
     return response
 
 
-@app.post("/v1/mcp/tools/batch")
+@mcp_router.post("/tools/batch")
 async def call_tools_batch(req: BatchCallRequest):
     """Executes multiple independent tool calls concurrently and returns per-call results."""
     if not req.calls:
@@ -161,7 +227,7 @@ async def call_tools_batch(req: BatchCallRequest):
     }
 
 
-@app.post("/v1/mcp/tools/reset")
+@mcp_router.post("/tools/reset")
 def reset_tools(req: Optional[ResetRequest] = None):
     """Resets circuit breakers, token buckets, and telemetry counters without restart."""
     target = req.name if req is not None else None
@@ -172,7 +238,7 @@ def reset_tools(req: Optional[ResetRequest] = None):
     return {"status": "reset", **summary}
 
 
-@app.delete("/v1/mcp/tools/{name}")
+@mcp_router.delete("/tools/{name}")
 def unregister_tool(name: str):
     """Dynamically unregisters a tool and clears its resilience policy at runtime."""
     if not router.unregister_tool(name):
@@ -180,7 +246,7 @@ def unregister_tool(name: str):
     return {"status": "unregistered", "tool": name}
 
 
-@app.post("/v1/mcp/rpc")
+@mcp_router.post("/rpc")
 async def handle_jsonrpc(request: Request):
     """Spec-compliant MCP JSON-RPC 2.0 endpoint supporting single and batch wire payloads."""
     try:
@@ -207,3 +273,6 @@ async def handle_jsonrpc(request: Request):
     if response is None:
         return Response(status_code=204)
     return JSONResponse(status_code=200, content=response)
+
+
+app.include_router(mcp_router)

@@ -2,10 +2,10 @@
 
 [![MCP-Mesh CI](https://github.com/irtazirfan08-source/MCP-Mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/irtazirfan08-source/MCP-Mesh/actions/workflows/ci.yml)
 ![Python Version](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
-![PyTest](https://img.shields.io/badge/tests-16%20passed-brightgreen)
+![PyTest](https://img.shields.io/badge/tests-19%20passed-brightgreen)
 ![Protocol](https://img.shields.io/badge/MCP-JSON--RPC%202.0-orange)
 
-A lightweight, fault-tolerant Model Context Protocol (MCP) gateway and dynamic RPC tool router built with **FastAPI**. `MCP-Mesh` exposes both REST and native JSON-RPC 2.0 endpoints, enforces JSON Schema argument validation, per-tool circuit breakers, token-bucket rate limits, and execution timeouts (`422`/`429`/`503`/`504`), supports concurrent batch tool fan-out, and tracks real-time p50/p95 latency telemetry.
+A lightweight, fault-tolerant Model Context Protocol (MCP) gateway and dynamic RPC tool router built with **FastAPI**. `MCP-Mesh` exposes REST, native JSON-RPC 2.0, and live Server-Sent Events (SSE) telemetry endpoints, enforces optional `MCP_MESH_API_KEY` authentication, JSON Schema argument validation, per-tool circuit breakers, token-bucket rate limits, and execution timeouts (`401`/`422`/`429`/`503`/`504`), and supports concurrent batch tool fan-out.
 
 ---
 
@@ -13,12 +13,14 @@ A lightweight, fault-tolerant Model Context Protocol (MCP) gateway and dynamic R
 
 ```mermaid
 flowchart TD
-    Agent[LLM Agent / Client] -->|REST / JSON-RPC 2.0| Gateway[FastAPI Gateway: mcp_mesh/core/gateway.py]
+    Agent[LLM Agent / Client] -->|REST / JSON-RPC 2.0 / SSE| Auth[Optional API-Key Auth Guard]
+    Auth -->|HTTP 401| Unauth[Unauthorized: X-API-Key / Bearer]
+    Auth -->|Authorized| Gateway[FastAPI Gateway: mcp_mesh/core/gateway.py]
 
     subgraph API Endpoints
-        Gateway -->|GET /health| Health[Node Health & Tool Count]
+        Gateway -->|GET /health| Health[Node Health & Auth Status]
         Gateway -->|GET /v1/mcp/tools| Catalog[Aggregated Tool Schema Catalog]
-        Gateway -->|GET /v1/mcp/diagnostics| Diag[Live Circuit, Token & Latency Telemetry]
+        Gateway -->|GET /v1/mcp/diagnostics & /stream| Diag[Live Diagnostics & SSE Telemetry Stream]
         Gateway -->|POST /v1/mcp/tools/call| Router[MCPToolRouter: mcp_mesh/core/router.py]
         Gateway -->|POST /v1/mcp/tools/batch| Router
         Gateway -->|POST /v1/mcp/tools/reset & DELETE| Router
