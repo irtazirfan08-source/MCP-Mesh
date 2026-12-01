@@ -58,7 +58,7 @@ def test_sse_telemetry_stream_emits_live_snapshots():
     assert len(data_lines) == 2
 
     first_frame = json.loads(data_lines[0])
-    assert first_frame["version"] == "1.5.0"
+    assert first_frame["version"] == "1.6.0"
     assert "timestamp" in first_frame
     assert "stream_probe_tool" in first_frame["tools"]
     assert first_frame["tools"]["stream_probe_tool"]["circuit_state"] == "closed"

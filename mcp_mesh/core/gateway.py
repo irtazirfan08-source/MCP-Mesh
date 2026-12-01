@@ -1,7 +1,7 @@
 """
 MCP-Mesh FastAPI Gateway
-Exposes standardized REST, JSON-RPC 2.0, and SSE telemetry endpoints for agent tool discovery,
-schema-validated single & batch RPC execution, optional API-key auth, and runtime lifecycle controls.
+Exposes standardized REST, JSON-RPC 2.0, federation, and SSE telemetry endpoints for agent
+tool discovery, schema-validated single & batch RPC execution, and runtime lifecycle controls.
 """
 
 import asyncio
@@ -12,11 +12,12 @@ import os
 from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+import httpx
 from pydantic import BaseModel
 
 from mcp_mesh.core.router import MCPToolRouter
 
-app = FastAPI(title="MCP-Mesh Gateway", version="1.5.0")
+app = FastAPI(title="MCP-Mesh Gateway", version="1.6.0")
 router = MCPToolRouter()
 
 
@@ -54,6 +55,13 @@ class BatchCallRequest(BaseModel):
 
 class ResetRequest(BaseModel):
     name: Optional[str] = None
+
+
+class RegisterNodeRequest(BaseModel):
+    namespace: str
+    base_url: str
+    api_key: Optional[str] = None
+    timeout_sec: Optional[float] = None
 
 
 def _jsonrpc_result(req_id: Union[str, int, None], result: Any) -> Dict[str, Any]:
@@ -133,12 +141,13 @@ def health():
         "version": app.version,
         "auth_enabled": bool(os.getenv("MCP_MESH_API_KEY", "").strip()),
         "registered_tools_count": len(router.tools),
+        "federated_nodes_count": len(router.federated_nodes),
     }
 
 
 @mcp_router.get("/tools")
 def get_tools():
-    """Returns all registered tool schemas formatted for LLM function calling."""
+    """Returns all registered local and federated tool schemas formatted for LLM calling."""
     return {"tools": router.list_tools()}
 
 
@@ -180,6 +189,45 @@ async def stream_telemetry(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@mcp_router.post("/nodes/register")
+async def register_node(req: RegisterNodeRequest):
+    """Discovers tools from an upstream MCP node and mounts namespaced proxy handlers."""
+    try:
+        node = await router.register_upstream_node(
+            namespace=req.namespace,
+            base_url=req.base_url,
+            api_key=req.api_key,
+            timeout_sec=req.timeout_sec,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream node returned HTTP {exc.response.status_code}.",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to discover upstream node: {str(exc)}",
+        )
+    return {"status": "registered", "node": node}
+
+
+@mcp_router.get("/nodes")
+def list_nodes():
+    """Returns all registered upstream MCP-Mesh federation nodes."""
+    return {"count": len(router.federated_nodes), "nodes": router.list_nodes()}
+
+
+@mcp_router.delete("/nodes/{namespace}")
+def unregister_node(namespace: str):
+    """Unregisters a federated upstream node and removes all its namespaced proxy tools."""
+    if not router.unregister_upstream_node(namespace):
+        raise HTTPException(status_code=404, detail=f"Federated namespace '{namespace}' not found.")
+    return {"status": "unregistered", "namespace": namespace}
 
 
 @mcp_router.post("/tools/call")
