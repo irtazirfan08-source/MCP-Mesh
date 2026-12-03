@@ -5,9 +5,11 @@ tool discovery, schema-validated single & batch RPC execution, and runtime lifec
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hmac
 import json
+import logging
 import os
 from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
@@ -16,9 +18,52 @@ import httpx
 from pydantic import BaseModel
 
 from mcp_mesh.core.router import MCPToolRouter
+from mcp_mesh.servers.builtin import register_builtin_tools
 
-app = FastAPI(title="MCP-Mesh Gateway", version="1.6.0")
+logger = logging.getLogger("mcp_mesh.gateway")
 router = MCPToolRouter()
+
+
+def _is_truthy_env(var_name: str) -> bool:
+    return os.getenv(var_name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    """Auto-registers built-in tools and upstream federation nodes configured via env vars."""
+    if _is_truthy_env("MCP_MESH_LOAD_DEMO_TOOLS"):
+        mounted = register_builtin_tools(router)
+        logger.info("Auto-registered built-in tools: %s", mounted)
+
+    raw_nodes = os.getenv("MCP_MESH_UPSTREAM_NODES", "").strip()
+    if raw_nodes:
+        try:
+            node_specs = json.loads(raw_nodes)
+            if isinstance(node_specs, list):
+                for spec in node_specs:
+                    if not isinstance(spec, dict):
+                        continue
+                    ns = spec.get("namespace")
+                    url = spec.get("base_url")
+                    if not ns or not url:
+                        continue
+                    try:
+                        await router.register_upstream_node(
+                            namespace=ns,
+                            base_url=url,
+                            api_key=spec.get("api_key"),
+                            timeout_sec=spec.get("timeout_sec"),
+                        )
+                        logger.info("Auto-federated upstream node '%s' -> %s", ns, url)
+                    except Exception as exc:
+                        logger.warning("Startup federation skipped for '%s': %s", ns, exc)
+        except json.JSONDecodeError as exc:
+            logger.warning("Invalid MCP_MESH_UPSTREAM_NODES JSON: %s", exc)
+
+    yield
+
+
+app = FastAPI(title="MCP-Mesh Gateway", version="1.7.0", lifespan=lifespan)
 
 
 def verify_api_key(request: Request) -> None:
