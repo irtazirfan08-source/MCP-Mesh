@@ -2,7 +2,7 @@
 
 [![MCP-Mesh CI](https://github.com/irtazirfan08-source/MCP-Mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/irtazirfan08-source/MCP-Mesh/actions/workflows/ci.yml)
 ![Python Version](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
-![PyTest](https://img.shields.io/badge/tests-22%20passed-brightgreen)
+![PyTest](https://img.shields.io/badge/tests-25%20passed-brightgreen)
 ![Protocol](https://img.shields.io/badge/MCP-JSON--RPC%202.0-orange)
 
 A lightweight, fault-tolerant Model Context Protocol (MCP) gateway, multi-node federation aggregator, and dynamic RPC tool router built with **FastAPI**. `MCP-Mesh` exposes REST, native JSON-RPC 2.0, and live Server-Sent Events (SSE) telemetry endpoints, federates remote MCP tool servers under isolated namespaces, enforces optional `MCP_MESH_API_KEY` authentication, JSON Schema argument validation, per-tool circuit breakers, token-bucket rate limits, and execution timeouts (`401`/`422`/`429`/`503`/`504`), and supports concurrent batch tool fan-out.
@@ -40,14 +40,18 @@ flowchart TD
     Breaker -->|Circuit Open| HTTP503[HTTP 503 Service Unavailable + Retry-After]
     Limiter -->|Rate Exceeded| HTTP429[HTTP 429 Too Many Requests + Retry-After]
     Timeout -->|Deadline Exceeded| HTTP504[HTTP 504 Gateway Timeout]
-    Timeout -->|Within Deadline| Handlers[Local Handlers & Remote Federated Proxy Nodes]
+    Timeout -->|Within Deadline| Handlers[Built-in Tools & Remote Federated Nodes]
 ```
 
 ---
 
-## API Endpoints
+## API Endpoints & Environment Configuration
 
-> **Authentication:** Set `MCP_MESH_API_KEY` in the environment to require `X-API-Key: <key>` or `Authorization: Bearer <key>` on all `/v1/mcp/*` routes.
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `MCP_MESH_API_KEY` | *(unset)* | Require `X-API-Key` or `Authorization: Bearer` on all `/v1/mcp/*` routes |
+| `MCP_MESH_LOAD_DEMO_TOOLS` | `false` (`true` in `run_gateway.py`) | Auto-register built-in `sql_query` and `code_sandbox` tools on startup |
+| `MCP_MESH_UPSTREAM_NODES` | *(unset)* | JSON array of `{"namespace", "base_url", "api_key"}` nodes to auto-federate on startup |
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
@@ -66,9 +70,9 @@ flowchart TD
 
 ---
 
-## Docker Quickstart
+## Multi-Node Docker Compose Quickstart
 
 ```bash
-docker build -t mcp-mesh:1.6.0 .
-docker run -d -p 8000:8000 -e MCP_MESH_API_KEY="change-me" --name mcp-mesh mcp-mesh:1.6.0
+docker compose up --build -d
+curl -H "X-API-Key: gateway-public-key" http://localhost:8000/v1/mcp/tools
 ```

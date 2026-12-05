@@ -1,0 +1,27 @@
+﻿services:
+  mcp-worker:
+    build: .
+    container_name: mcp-mesh-worker
+    environment:
+      MCP_MESH_API_KEY: "worker-internal-key"
+      MCP_MESH_LOAD_DEMO_TOOLS: "true"
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mcp-gateway:
+    build: .
+    container_name: mcp-mesh-gateway
+    depends_on:
+      mcp-worker:
+        condition: service_healthy
+    environment:
+      MCP_MESH_API_KEY: "gateway-public-key"
+      MCP_MESH_LOAD_DEMO_TOOLS: "false"
+      MCP_MESH_UPSTREAM_NODES: '[{"namespace":"worker","base_url":"http://mcp-worker:8000","api_key":"worker-internal-key"}]'
+    ports:
+      - "8000:8000"
